@@ -54,7 +54,6 @@
         background:var(--bg-soft); color:var(--ink); font-size:.9rem; }
       footer { color:var(--ink-faint); font-size:.85rem; text-align:center; margin-top:36px; }
     </style>
-  <script async src="https://app.gomine.social/api/visit/v.js"></script>
   </head>
   <body>
     <div class="wrap">
@@ -139,9 +138,10 @@
     (function(){
       "use strict";
       /* ================= CONFIG — fill at deploy time ================= */
-      var BADGE   = "0x14E429947AFc932802d1fb404fb81fdC01E92A6E";   // AlphaPulseGenesisBadge v2
+      var BADGE   = "0xE09Ab25732b1e1FdA7ad4d551EEA0aAC65aD0711";   // AlphaPulseGenesisBadge v3
+      var BADGE_V2= "0x14E429947AFc932802d1fb404fb81fdC01E92A6E";   // v2 badge — still counts for mining
       var MARKET  = "0xAed3E95Ff7E939345D4e743cA629D8F085eD2C79";   // APGBMarket v2
-      var MINING  = "0xf9cD9B0d9FFbfB41BE3017D8C8Dde6315feD51F4";   // AplsMiningV2
+      var MINING  = "0xb4553CaB267bC44C7E0Fc9a30BDFf3076D290155";   // AplsMiningV3
       var REGISTRY= "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F"; // SPACE ID Agent ID
       var APLS    = "0x799f61cf61bb3040cc1d59f3dd6c56d914892242";
       var REF_CODES = { "temycrypto": "0x9cdc8bbD454335383D2dB09F865302074887eCCA" };
@@ -149,15 +149,16 @@
       var WC_PROJECT_ID = "e558dceb5778e9127835e854875538e1";
       /* ================================================================ */
 
-      var BADGE_ABI = ["function mint()","function mintWithReferrer(address)","function mintOpen() view returns (bool)",
+      var BADGE_ABI = ["function mint() payable","function mintWithReferrer(address) payable","function mintOpen() view returns (bool)",
         "function hasMinted(address) view returns (bool)","function totalSupply() view returns (uint256)",
+        "function globalTotalMinted() view returns (uint256)","function freeTierActive() view returns (bool)","function PAID_PRICE() view returns (uint256)",
         "function MAX_SUPPLY() view returns (uint256)","function balanceOf(address) view returns (uint256)"];
       var ERC20_ABI = ["function balanceOf(address) view returns (uint256)"];
       var MINING_ABI = ["function register() payable","function registerWithReferrer(address) payable",
         "function claim() payable returns (uint256)",
         "function miners(address) view returns (uint256 accrued, uint256 lastSettle, bool registered, address referrer)",
         "function pendingOf(address) view returns (uint256)"];
-      var CLAIM_MIN_APLS = 5000; /* enforced on-chain; surfaced ONLY as a notification at claim time */
+      var CLAIM_MIN_APLS = 500; /* enforced on-chain; surfaced ONLY as a notification at claim time */
 
       function $(id){ return document.getElementById(id); }
       function fmtN(n){ return Number(n).toLocaleString("en-US"); }
@@ -188,9 +189,10 @@
         if (!deployed || typeof ethers === "undefined") return;
         try {
           var c = new ethers.Contract(BADGE, BADGE_ABI, readProvider());
-          Promise.all([c.totalSupply(), c.mintOpen()]).then(function(r){
+          Promise.all([c.globalTotalMinted(), c.mintOpen(), c.freeTierActive()]).then(function(r){
             $("stat-minted").textContent = fmtN(r[0]) + " / 10,000";
             $("mint-phase-badge").textContent = r[1] ? "GENESIS BADGE · MINT OPEN" : "GENESIS BADGE · MINT OPENS SOON";
+            if (!r[2]) btnMint.textContent = "Mint Badge — 0.002 BNB";
           }).catch(function(){});
         } catch(e){}
       }
@@ -239,8 +241,9 @@
         var rp = readProvider();
         var min = new ethers.Contract(MINING, MINING_ABI, rp);
         var bad = new ethers.Contract(BADGE, BADGE_ABI, rp);
-        Promise.all([min.miners(account), min.pendingOf(account), bad.balanceOf(account)]).then(function(r){
-          var registered = r[0].registered, pending = Number(ethers.formatUnits(r[1], 18)), badges = Number(r[2]);
+        var bad2 = new ethers.Contract(BADGE_V2, BADGE_ABI, rp);
+        Promise.all([min.miners(account), min.pendingOf(account), bad.balanceOf(account), bad2.balanceOf(account)]).then(function(r){
+          var registered = r[0].registered, pending = Number(ethers.formatUnits(r[1], 18)), badges = Number(r[2]) + Number(r[3]);
           if (!registered) {
             $("mining-info").textContent = badges > 0
               ? "Your wallet holds " + badges + " Genesis Badge" + (badges > 1 ? "s" : "") + " — register to start mining APLS."
@@ -266,8 +269,8 @@
           prep = minRead.miners(referrer).then(function(m){ if (m.registered) useRef = referrer; }).catch(function(){});
         }
         prep.then(function(){ return walletMining(); }).then(function(c){
-          return useRef ? c.registerWithReferrer(useRef, { value: ethers.parseEther("0.001") })
-                        : c.register({ value: ethers.parseEther("0.001") });
+          return useRef ? c.registerWithReferrer(useRef, { value: ethers.parseEther("0.0005") })
+                        : c.register({ value: ethers.parseEther("0.0005") });
         }).then(function(tx){
           setMiningStatus("Registration sent — waiting for confirmation…");
           return tx.wait();
@@ -286,12 +289,12 @@
         tok.balanceOf(account).then(function(bal){
           var apls = Number(ethers.formatUnits(bal, 18));
           if (apls < CLAIM_MIN_APLS) {
-            setMiningStatus("🔔 To claim your mined APLS, this wallet needs to hold at least 5,000 APLS. Your mined APLS is safe in the pool and keeps growing — claim any time once your wallet holds 5,000 APLS.", "err");
+            setMiningStatus("🔔 To claim your mined APLS, this wallet needs to hold at least 500 APLS. Your mined APLS is safe in the pool and keeps growing — claim any time once your wallet holds 500 APLS.", "err");
             return null;
           }
           setMiningStatus("Claiming — confirm in your wallet…");
           return walletMining().then(function(c){
-            return c.claim({ value: ethers.parseEther("0.0005") });
+            return c.claim({ value: ethers.parseEther("0.0002") });
           }).then(function(tx){
             setMiningStatus("Claim sent — waiting for confirmation…");
             return tx.wait();
@@ -308,14 +311,16 @@
         var reg = new ethers.Contract(REGISTRY, ERC20_ABI, rp);
         var tok = new ethers.Contract(APLS, ERC20_ABI, rp);
         var bad = new ethers.Contract(BADGE, BADGE_ABI, rp);
-        Promise.all([reg.balanceOf(account), tok.balanceOf(account), bad.hasMinted(account), bad.mintOpen()]).then(function(r){
-          var hasAgent = r[0] > 0n, apls = Number(ethers.formatUnits(r[1], 18)), already = r[2], open = r[3];
+        var bad2 = new ethers.Contract(BADGE_V2, BADGE_ABI, rp);
+        Promise.all([reg.balanceOf(account), tok.balanceOf(account), bad.hasMinted(account), bad.mintOpen(), bad2.balanceOf(account)]).then(function(r){
+          var hasAgent = r[0] > 0n, apls = Number(ethers.formatUnits(r[1], 18)), already = r[2] || r[4] > 0n, v2held = r[4] > 0n, open = r[3];
           $("chk-agent").innerHTML  = hasAgent ? '<span class="ok">✓</span>' : '<span class="no">✗</span>';
           $("chk-minted").innerHTML = !already ? '<span class="ok">✓</span>' : '<span class="no">✗</span>';
           $("wallet-bal").textContent = "APLS balance: " + fmtN(Math.floor(apls)) + " · Agent ID: " + (hasAgent ? "yes" : "no");
           var link = window.location.origin + window.location.pathname + "?ref=" + account;
           $("ref-link").value = link;
-          if (already) { btnMint.disabled = true; setStatus("This wallet already minted its Genesis Badge ✓", "ok"); }
+          if (already && v2held && !r[2]) { btnMint.disabled = true; setStatus("This wallet already holds a Genesis Badge (v2) ✓ — it counts for APLS Mining below, no re-mint needed.", "ok"); }
+          else if (already) { btnMint.disabled = true; setStatus("This wallet already minted its Genesis Badge ✓", "ok"); }
           else if (!open) { btnMint.disabled = true; setStatus("Minting is not open yet — it opens with the launch announcement."); }
           else if (!hasAgent) { btnMint.disabled = true; setStatus("This wallet holds no Binance Agent ID, so it cannot mint the Genesis Badge. If your Agent ID lives in your Binance Agentic Wallet, tap Connect Agent ID Wallet and scan the QR from the Agentic Wallet page.", "err"); }
           else { btnMint.disabled = false; setStatus("Ready — tap Mint FREE Badge and confirm in your wallet."); }
@@ -382,8 +387,13 @@
       btnMint.addEventListener("click", function(){
         if (!account || !deployed) return;
         setStatus("Minting — confirm in your wallet…");
-        walletBadge().then(function(c){
-          return referrer ? c.mintWithReferrer(referrer) : c.mint();
+        var rp2 = readProvider();
+        var bc = new ethers.Contract(BADGE, BADGE_ABI, rp2);
+        Promise.all([bc.freeTierActive(), bc.PAID_PRICE()]).then(function(pr){
+          var opts = pr[0] ? {} : { value: pr[1] };
+          return walletBadge().then(function(c){
+            return referrer ? c.mintWithReferrer(referrer, opts) : c.mint(opts);
+          });
         }).then(function(tx){
           $("mint-tx").innerHTML = 'Transaction: <a href="https://bscscan.com/tx/' + tx.hash + '" target="_blank" rel="noopener">' + tx.hash.slice(0,18) + '… ↗ BscScan</a>';
           setStatus("Mint sent — waiting for confirmation…");
